@@ -1,0 +1,8 @@
+.venv
+*.wav
+*.log
+*.mp3
+__pycache__
+**/__pycache__
+*_ref.wav
+examples/*.wav
