@@ -8,10 +8,10 @@ import re, difflib, numpy as np, soundfile as sf, librosa, whisper, torch
 from qa_text import expand_digits
 
 JOBS = [
-    ("episode_ep1.wav", "script_ep1.txt", "ep1"),
-    ("episode_ep2.wav",    "script_ep2.txt",    "ep2"),
-    ("episode_ep3.wav",     "script_ep3.txt",     "ep3"),
-    ("episode_ep4.wav",   "script_ep4.txt",   "ep4"),
+    ("episode_datacenter.wav", "script_datacenter.txt", "data-centers"),
+    ("episode_history.wav",    "script_history.txt",    "history"),
+    ("episode_travel.wav",     "script_travel.txt",     "travel"),
+    ("episode_worldcup.wav",   "script_worldcup.txt",   "world-cup"),
 ]
 SR = 16000
 

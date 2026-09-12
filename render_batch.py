@@ -4,16 +4,16 @@ torch.backends.cudnn.enabled = False
 from nanovllm_voxcpm import VoxCPM
 
 SR = 48000
-REF = "host_ref.wav"
+REF = "my_voice2.wav"
 REF_TRANSCRIPT = ("Hey, thanks for tuning in. I'm recording this on a quiet afternoon, "
                   "just talking the way I normally would. Today I want to walk through a "
                   "few ideas, some about technology, some about everyday life, and "
                   "hopefully keep things interesting. So grab a coffee, settle in, and "
                   "let's get started.")
 JOBS = [
-    ("script_ep1.txt", "episode_ep1.wav"),
-    ("script_ep2.txt",    "episode_ep2.wav"),
-    ("script_ep3.txt",     "episode_ep3.wav"),
+    ("script_datacenter.txt", "episode_datacenter.wav"),
+    ("script_history.txt",    "episode_history.wav"),
+    ("script_travel.txt",     "episode_travel.wav"),
 ]
 GAP_MS = 180
 

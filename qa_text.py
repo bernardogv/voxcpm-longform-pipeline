@@ -1,6 +1,6 @@
 """Digit -> spoken-word normalization for QA transcript matching.
 
-Longform scripts spell numbers as words ("twenty twenty-six"); Whisper transcribes
+Sidebar scripts spell numbers as words ("twenty twenty-six"); Whisper transcribes
 digits ("2026"). Expanding digits on the ASR side before word-alignment removes the
 recurring false mismatch that shows up in every episode's transcript-match score.
 Lives next to qa_one.py / audio_qa.py on spark (flat layout) and is imported by both.
@@ -31,7 +31,7 @@ def _words(n):
 
 
 def expand_digits(text):
-    """Expand digits/symbols in ASR text to the words a longform script would use."""
+    """Expand digits/symbols in ASR text to the words a Sidebar script would use."""
     text = re.sub(r"(?<=\d),(?=\d)", "", text)            # 3,000 -> 3000
     text = re.sub(r"\$(\d+)", r"\1 dollars", text)        # $5 -> "five dollars" order
     text = text.replace("%", " percent ").replace("$", " dollars ")

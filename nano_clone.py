@@ -3,7 +3,7 @@ torch.backends.cudnn.enabled = False
 from nanovllm_voxcpm import VoxCPM
 
 SR = 48000
-REF = "host_ref.wav"
+REF = "my_voice2.wav"
 # Exact transcript of the reference clip (Ultimate Cloning):
 PROMPT_TEXT = ("Hey, thanks for tuning in. I'm recording this on a quiet afternoon, "
                "just talking the way I normally would. Today I want to walk through a "

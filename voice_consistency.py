@@ -11,12 +11,12 @@ from resemblyzer import VoiceEncoder
 
 SR = 16000
 WIN = 12.0  # seconds per window
-REF = "host_ref.wav"
+REF = "my_voice2.wav"
 JOBS = [
-    ("episode_ep1.wav", "ep1"),
-    ("episode_ep2.wav",    "ep2"),
-    ("episode_ep3.wav",     "ep3"),
-    ("episode_ep4.wav",   "ep4"),
+    ("episode_datacenter.wav", "data-centers"),
+    ("episode_history.wav",    "history"),
+    ("episode_travel.wav",     "travel"),
+    ("episode_worldcup.wav",   "world-cup"),
 ]
 FLAG_REF = 0.70      # window vs reference below this => sounds off
 FLAG_DRIFT = 0.80    # window vs episode-average below this => drifting

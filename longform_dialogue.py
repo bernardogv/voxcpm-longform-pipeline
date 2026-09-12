@@ -1,95 +1,101 @@
-"""Two-person (multi-speaker) cloned-voice dialogue renderer.
+"""Two-host cloned-voice dialogue renderer (nano-vllm engine).
 
-Script format: each line tagged with a speaker, e.g.
-  [HOST] Welcome back to the show.
-  [GUEST] Thanks for having me!
-Lines without a tag continue the previous speaker. Each turn is rendered in that
-speaker's cloned voice (Ultimate Cloning) and stitched in order.
+Each [SPEAKER] turn is rendered in that speaker's cloned voice, sentence by
+sentence, then everything is stitched with the same trimming and level matching
+as the monologue renderer. Speakers come from the command line, not a table in
+this file, so any show can use it:
 
-Run in the voxcpm-accel container:
   docker run --rm --gpus all --ipc=host -e HF_HUB_OFFLINE=1 \
     -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/projects/voxcpm:/work \
-    voxcpm-accel:latest python /work/longform_dialogue.py --text-file dialogue.txt --out ep.wav
+    voxcpm-accel:latest python /work/longform_dialogue.py \
+      --text-file ep.txt --out ep.wav --dump-turns ep.turns.json \
+      --speaker HOST=my_voice2.wav --speaker GUEST=guest.wav:guest.txt
+
+`NAME=ref.wav[:transcript.txt]` — the transcript is the clip's exact words
+(Ultimate Cloning). Omit it only for my_voice2.wav, whose transcript the
+monologue renderer carries. --dump-turns writes each turn's time span so
+qa_dialogue.py can score every speaker against its own reference.
 """
-import argparse, re, time, numpy as np, soundfile as sf, torch
+import argparse, json, os, sys, time, soundfile as sf, torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stitch
+from dialogue import parse_dialogue, plan_chunks, chunk_spans, turn_spans
+from longform_nano import DEFAULT_REF_TRANSCRIPT, split_sentences, to_samples
+# Blackwell/cuDNN lacks an engine for the AudioVAE conv_transpose1d -> native convs.
 torch.backends.cudnn.enabled = False
 from nanovllm_voxcpm import VoxCPM
 
 SR = 48000
 
-# Each speaker: reference wav + the EXACT transcript of that wav (Ultimate Cloning).
-SPEAKERS = {
-    "HOST": {
-        "ref": "host_ref.wav",
-        "text": ("Hey, thanks for tuning in. I'm recording this on a quiet afternoon, "
-                 "just talking the way I normally would. Today I want to walk through a "
-                 "few ideas, some about technology, some about everyday life, and "
-                 "hopefully keep things interesting. So grab a coffee, settle in, and "
-                 "let's get started."),
-    },
-    "GUEST": {
-        "ref": "guest_ref.wav",  # clean reference (sim 0.92); supersedes noisy guest_ref_raw.wav
-        "text": ("Hi there. I'm recording this in a quiet room so it's nice and clear. "
-                 "I'll just talk for a bit the way I normally would, about everyday things, "
-                 "like coffee, weekend plans, and whatever's on my mind. Sometimes calm and "
-                 "steady, sometimes a little more upbeat. Thanks for listening, and I hope "
-                 "you're having a good day."),
-    },
-}
-ALIASES = {"B": "HOST", "A": "GUEST"}
 
-def to_samples(chunks):
-    parts = [np.frombuffer(c, dtype=np.float32) if isinstance(c, (bytes, bytearray))
-             else np.asarray(c, dtype=np.float32).reshape(-1) for c in chunks]
-    return np.concatenate(parts) if parts else np.zeros(0, np.float32)
+def parse_speakers(items):
+    """--speaker NAME=ref.wav[:transcript.txt] -> {NAME: (ref, transcript_text)}."""
+    out = {}
+    for item in items:
+        if "=" not in item:
+            raise SystemExit(f"--speaker expects NAME=ref.wav[:transcript.txt], got {item!r}")
+        name, spec = item.split("=", 1)
+        ref, _, txt = spec.partition(":")
+        if txt:
+            transcript = open(txt).read().strip()
+        elif os.path.basename(ref) == "my_voice2.wav":
+            transcript = DEFAULT_REF_TRANSCRIPT
+        else:
+            raise SystemExit(f"speaker {name}: {ref} needs its transcript (NAME=ref.wav:ref.txt)")
+        if not transcript:
+            raise SystemExit(f"speaker {name}: empty transcript in {txt}")
+        out[name.upper()] = (ref, transcript)
+    return out
 
-def parse_script(text):
-    turns = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        m = re.match(r'^\[([A-Za-z]+)\]\s*(.*)$', line)
-        if not m:
-            if turns:
-                turns[-1][1] += " " + line
-            continue
-        spk = m.group(1).upper()
-        spk = ALIASES.get(spk, spk)
-        if spk not in SPEAKERS:
-            raise SystemExit(f"Unknown speaker [{spk}] -- known: {list(SPEAKERS)}")
-        turns.append([spk, m.group(2).strip()])
-    return turns
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text-file", required=True)
     ap.add_argument("--out", default="dialogue.wav")
-    ap.add_argument("--gap-ms", type=int, default=320, help="silence between turns")
+    ap.add_argument("--speaker", action="append", required=True, metavar="NAME=REF[:TXT]")
+    ap.add_argument("--gap-ms", type=int, default=280, help="pause between sentences")
+    ap.add_argument("--para-gap-ms", type=int, default=600, help="pause at a paragraph break")
+    ap.add_argument("--turn-gap-ms", type=int, default=320, help="pause when the speaker changes")
+    ap.add_argument("--no-level-match", action="store_true")
+    ap.add_argument("--dump-turns", default=None, help="JSON file of per-turn time spans (for QA)")
     args = ap.parse_args()
 
-    turns = parse_script(open(args.text_file).read())
-    print(f"{len(turns)} turns", flush=True)
+    speakers = parse_speakers(args.speaker)
+    turns = parse_dialogue(open(args.text_file).read(), known=list(speakers))
+    chunks = plan_chunks(turns, split_sentences, args.gap_ms, args.para_gap_ms, args.turn_gap_ms)
+    print(f"{len(turns)} turns, {len(chunks)} chunks, speakers {list(speakers)}", flush=True)
 
     pool = VoxCPM.from_pretrained("openbmb/VoxCPM2", inference_timesteps=10, enforce_eager=True)
-    lat = {name: pool.encode_latents(open(cfg["ref"], "rb").read(), "wav")
-           for name, cfg in SPEAKERS.items()}
-    gap = np.zeros(int(SR * args.gap_ms / 1000), dtype=np.float32)
+    latents = {name: pool.encode_latents(open(ref, "rb").read(), "wav")
+               for name, (ref, _) in speakers.items()}
 
-    wavs, t0 = [], time.time()
-    for i, (spk, txt) in enumerate(turns, 1):
-        cfg = SPEAKERS[spk]
-        out = list(pool.generate(target_text=txt, prompt_latents=lat[spk],
-                                 prompt_text=cfg["text"], ref_audio_latents=lat[spk], cfg_value=2.0))
+    wavs, kept, t0 = [], [], time.time()
+    for i, c in enumerate(chunks, 1):
+        t = time.time()
+        lat, prompt = latents[c.speaker], speakers[c.speaker][1]
+        out = list(pool.generate(target_text=c.text, prompt_latents=lat, prompt_text=prompt,
+                                 ref_audio_latents=lat, cfg_value=2.0))
         seg = to_samples(out)
-        wavs.append(seg); wavs.append(gap)
-        print(f"  [{i}/{len(turns)}] {spk}: {seg.size/SR:.1f}s | {txt[:46]}...", flush=True)
+        # stitch.join drops silent chunks, which would shift every span after them —
+        # drop them here instead so chunk i in `kept` is chunk i in the joins.
+        if len(stitch.trim_silence(seg, SR)) == 0:
+            print(f"  [{i}/{len(chunks)}] {c.speaker}: empty render, skipped | {c.text[:40]}", flush=True)
+            continue
+        wavs.append(seg); kept.append(c)
+        print(f"  [{i}/{len(chunks)}] {c.speaker} {len(seg)/SR:.1f}s in {time.time()-t:.1f}s | {c.text[:40]}...", flush=True)
 
-    full = np.concatenate(wavs)
+    full, joins = stitch.join(wavs, SR, [c.pause_ms for c in kept],
+                              level_match=not args.no_level_match, return_joins=True)
     sf.write(args.out, full, SR)
-    td, tg = len(full)/SR, time.time()-t0
-    print(f"\nDONE: {td:.1f}s in {tg:.1f}s (RTF {tg/td:.2f}) -> {args.out}", flush=True)
+    if args.dump_turns:
+        spans = turn_spans(kept, chunk_spans(joins, len(full) / SR))
+        with open(args.dump_turns, "w") as f:
+            json.dump(spans, f)
+    td, tg = len(full) / SR, time.time() - t0
+    print(f"\nDONE: {td:.1f}s audio in {tg:.1f}s (overall RTF {tg/td:.2f}) -> {args.out}", flush=True)
     pool.stop()
+
 
 if __name__ == "__main__":
     main()
