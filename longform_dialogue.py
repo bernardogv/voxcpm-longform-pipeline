@@ -21,7 +21,7 @@ import argparse, json, os, sys, time, soundfile as sf, torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stitch
 from dialogue import parse_dialogue, plan_chunks, chunk_spans, turn_spans
-from longform_nano import DEFAULT_REF_TRANSCRIPT, split_sentences, to_samples
+from longform_nano import DEFAULT_REF_TRANSCRIPT, render_chunk, split_sentences
 # Blackwell/cuDNN lacks an engine for the AudioVAE conv_transpose1d -> native convs.
 torch.backends.cudnn.enabled = False
 from nanovllm_voxcpm import VoxCPM
@@ -74,9 +74,7 @@ def main():
     for i, c in enumerate(chunks, 1):
         t = time.time()
         lat, prompt = latents[c.speaker], speakers[c.speaker][1]
-        out = list(pool.generate(target_text=c.text, prompt_latents=lat, prompt_text=prompt,
-                                 ref_audio_latents=lat, cfg_value=2.0))
-        seg = to_samples(out)
+        seg = render_chunk(pool, c.text, lat, prompt)
         # stitch.join drops silent chunks, which would shift every span after them —
         # drop them here instead so chunk i in `kept` is chunk i in the joins.
         if len(stitch.trim_silence(seg, SR)) == 0:

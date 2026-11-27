@@ -11,6 +11,7 @@ import argparse, os, re, sys, time, numpy as np, soundfile as sf, torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stitch
+from style import split_style
 # Blackwell/cuDNN lacks an engine for the AudioVAE conv_transpose1d -> native convs.
 torch.backends.cudnn.enabled = False
 from nanovllm_voxcpm import VoxCPM
@@ -24,19 +25,34 @@ DEFAULT_REF_TRANSCRIPT = ("Hey, thanks for tuning in. I'm recording this on a qu
                   "hopefully keep things interesting. So grab a coffee, settle in, and "
                   "let's get started.")
 
-def split_sentences(text, max_chars=240):
+def split_sentences(text, max_chars=240, style=None):
     """Split into chunks, remembering which ones ended a paragraph.
 
     Returns [(chunk_text, ends_paragraph)]. Paragraph ends earn a longer rest;
     without that every join gets the same pause and the delivery reads flat.
+    A paragraph's leading "(style)" tag (or the `style` default) is re-attached
+    to each of its chunks so every chunk renders with that delivery.
     """
     paragraphs = [p for p in re.split(r'\n\s*\n', text.strip()) if p.strip()]
     out = []
     for para in paragraphs:
+        tag, para = split_style(para)
+        tag = tag or style
         chunks = _split_one(para, max_chars)
         for i, c in enumerate(chunks):
-            out.append((c, i == len(chunks) - 1))
+            out.append((f"({tag})" + c if tag else c, i == len(chunks) - 1))
     return out
+
+
+def render_chunk(pool, text, latents, ref_transcript, cfg_value=2.0):
+    """Hi-Fi cloning by default; controllable cloning when the chunk opens with a
+    (style) tag, since Hi-Fi mode ignores the tag and speaks it instead."""
+    if split_style(text)[0]:
+        out = pool.generate(target_text=text, ref_audio_latents=latents, cfg_value=cfg_value)
+    else:
+        out = pool.generate(target_text=text, prompt_latents=latents, prompt_text=ref_transcript,
+                            ref_audio_latents=latents, cfg_value=cfg_value)
+    return to_samples(list(out))
 
 
 def _split_one(text, max_chars=240):
@@ -80,6 +96,9 @@ def main():
                     help="write the exact join timestamps to this JSON file (for QA)")
     ap.add_argument("--legacy-join", action="store_true",
                     help="old behaviour: raw concat with a fixed silence gap")
+    ap.add_argument("--style", default=None,
+                    help='default delivery for paragraphs without their own "(style)" tag, '
+                         'e.g. "warm, conversational"')
     ap.add_argument("--ref-text", default=None,
                     help="file holding the reference clip's exact transcript; "
                          "defaults to the transcript of my_voice2.wav")
@@ -91,7 +110,7 @@ def main():
         raise SystemExit("empty reference transcript — cloning needs the clip's words")
 
     text = open(args.text_file).read()
-    pairs = split_sentences(text)
+    pairs = split_sentences(text, style=args.style)
     sentences = [c for c, _ in pairs]
     pauses = [args.para_gap_ms if ends_para else args.gap_ms for _, ends_para in pairs]
     print(f"{len(sentences)} chunks to synthesize", flush=True)
@@ -101,9 +120,7 @@ def main():
     wavs, t0 = [], time.time()
     for i, s in enumerate(sentences, 1):
         t = time.time()
-        out = list(pool.generate(target_text=s, prompt_latents=latents, prompt_text=ref_transcript,
-                                 ref_audio_latents=latents, cfg_value=2.0))
-        seg = to_samples(out)
+        seg = render_chunk(pool, s, latents, ref_transcript)
         wavs.append(seg)
         print(f"  [{i}/{len(sentences)}] {len(seg)/SR:.1f}s in {time.time()-t:.1f}s | {s[:48]}...", flush=True)
 

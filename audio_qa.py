@@ -6,6 +6,7 @@ garbled/missing regions with approximate timestamps). Prints PASS / REVIEW per e
 """
 import re, difflib, numpy as np, soundfile as sf, librosa, whisper, torch
 from qa_text import expand_digits
+from style import strip_styles
 
 JOBS = [
     ("episode_datacenter.wav", "script_datacenter.txt", "data-centers"),
@@ -67,7 +68,7 @@ def main():
             matched[a:a+size] = True
 
         # map sentences to ref-word index ranges, compute per-sentence match fraction
-        sents = split_sentences(scripttext)
+        sents = split_sentences(strip_styles(scripttext))
         pos = 0; weak = []; total_cov = 0; counted = 0
         for idx, s in enumerate(sents):
             sw = norm_words(s); L = len(sw)
